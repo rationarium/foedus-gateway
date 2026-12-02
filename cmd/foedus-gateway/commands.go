@@ -5,9 +5,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 
 	"github.com/rationarium/foedus-gateway/internal/account"
+	"github.com/rationarium/foedus-gateway/internal/preview"
 )
+
+// maxDailyLimit bounds the limit the quota command accepts.
+const maxDailyLimit = 10000
 
 // command runs an operator command.
 func (a *app) command(name string, args []string) error {
@@ -41,6 +46,28 @@ func (a *app) runCommand(w io.Writer, name string, args []string) error {
 		}
 		fmt.Fprintln(w, token)
 		return nil
+	case "quota":
+		if len(args) != 2 || args[0] == "" {
+			return errors.New("usage: foedus-gateway quota <login> <n|default>")
+		}
+		login := args[0]
+		var limit *int
+		if args[1] != "default" {
+			n, err := strconv.Atoi(args[1])
+			if err != nil || n < 1 || n > maxDailyLimit {
+				return fmt.Errorf("quota must be a whole number from 1 to %d, or default", maxDailyLimit)
+			}
+			limit = &n
+		}
+		if err := account.SetDailyLimit(a.store, login, limit); err != nil {
+			return loginErr(login, err)
+		}
+		u, err := account.UserByLogin(a.store, login)
+		if err != nil {
+			return loginErr(login, err)
+		}
+		fmt.Fprintf(w, "%s\t%d a day\n", u.Login, preview.LimitFor(u))
+		return nil
 	case "users":
 		rows, err := account.ListUsers(a.store)
 		if err != nil {
@@ -51,7 +78,7 @@ func (a *app) runCommand(w io.Writer, name string, args []string) error {
 			if r.Blocked {
 				state = "blocked"
 			}
-			fmt.Fprintf(w, "%s\t%d\t%s\tlast seen %s\n", r.Login, r.GitHubID, state, r.LastSeenAt)
+			fmt.Fprintf(w, "%s\t%d\t%s\t%d a day\tlast seen %s\n", r.Login, r.GitHubID, state, preview.LimitFor(r.User), r.LastSeenAt)
 		}
 		return nil
 	default:

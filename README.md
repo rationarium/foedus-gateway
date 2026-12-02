@@ -7,6 +7,7 @@ foedus-gateway serve                # the HTTP server
 foedus-gateway block <login>        # refuse a GitHub account everywhere
 foedus-gateway unblock <login>
 foedus-gateway token <login>        # mint a gateway token (smoke checks)
+foedus-gateway quota <login> <n|default>  # a per-account daily preview limit, 1 to 10000
 foedus-gateway users
 ```
 

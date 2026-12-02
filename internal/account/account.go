@@ -15,6 +15,9 @@ type User struct {
 	GitHubID int64
 	Login    string
 	Blocked  bool
+
+	// DailyLimit is the account's own daily preview limit; 0 means the default.
+	DailyLimit int
 }
 
 type ctxKey struct{}

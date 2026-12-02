@@ -32,33 +32,37 @@ func UpsertUser(s *store.Store, githubID int64, login string) (User, error) {
 	now := store.Now()
 	var u User
 	var blocked sql.NullString
+	var limit sql.NullInt64
 	err := s.DB.QueryRow(`
 		INSERT INTO users (github_id, login, created_at, last_seen_at) VALUES (?, ?, ?, ?)
 		ON CONFLICT(github_id) DO UPDATE SET login = excluded.login, last_seen_at = excluded.last_seen_at
-		RETURNING id, github_id, login, blocked_at`,
-		githubID, login, now, now).Scan(&u.ID, &u.GitHubID, &u.Login, &blocked)
+		RETURNING id, github_id, login, blocked_at, daily_limit`,
+		githubID, login, now, now).Scan(&u.ID, &u.GitHubID, &u.Login, &blocked, &limit)
 	u.Blocked = blocked.Valid
+	u.DailyLimit = int(limit.Int64)
 	return u, err
 }
 
 // UserByID loads a user.
 func UserByID(s *store.Store, id int64) (User, error) {
-	return scanUser(s.DB.QueryRow(`SELECT id, github_id, login, blocked_at FROM users WHERE id = ?`, id))
+	return scanUser(s.DB.QueryRow(`SELECT id, github_id, login, blocked_at, daily_limit FROM users WHERE id = ?`, id))
 }
 
 // UserByLogin loads a user by GitHub login, ignoring case as GitHub does.
 func UserByLogin(s *store.Store, login string) (User, error) {
-	return scanUser(s.DB.QueryRow(`SELECT id, github_id, login, blocked_at FROM users WHERE login = ? COLLATE NOCASE`, login))
+	return scanUser(s.DB.QueryRow(`SELECT id, github_id, login, blocked_at, daily_limit FROM users WHERE login = ? COLLATE NOCASE`, login))
 }
 
 func scanUser(row *sql.Row) (User, error) {
 	var u User
 	var blocked sql.NullString
-	err := row.Scan(&u.ID, &u.GitHubID, &u.Login, &blocked)
+	var limit sql.NullInt64
+	err := row.Scan(&u.ID, &u.GitHubID, &u.Login, &blocked, &limit)
 	if errors.Is(err, sql.ErrNoRows) {
 		return u, ErrNoUser
 	}
 	u.Blocked = blocked.Valid
+	u.DailyLimit = int(limit.Int64)
 	return u, err
 }
 
@@ -80,9 +84,26 @@ func SetBlocked(s *store.Store, login string, blocked bool) error {
 	return nil
 }
 
+// SetDailyLimit sets the daily preview limit of the user with the given
+// login; a nil limit restores the default.
+func SetDailyLimit(s *store.Store, login string, limit *int) error {
+	var v any
+	if limit != nil {
+		v = *limit
+	}
+	res, err := s.DB.Exec(`UPDATE users SET daily_limit = ? WHERE login = ? COLLATE NOCASE`, v, login)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNoUser
+	}
+	return nil
+}
+
 // ListUsers returns every user, oldest first.
 func ListUsers(s *store.Store) ([]UserRow, error) {
-	rows, err := s.DB.Query(`SELECT id, github_id, login, blocked_at, created_at, last_seen_at FROM users ORDER BY id`)
+	rows, err := s.DB.Query(`SELECT id, github_id, login, blocked_at, daily_limit, created_at, last_seen_at FROM users ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -91,10 +112,12 @@ func ListUsers(s *store.Store) ([]UserRow, error) {
 	for rows.Next() {
 		var r UserRow
 		var blocked sql.NullString
-		if err := rows.Scan(&r.ID, &r.GitHubID, &r.Login, &blocked, &r.CreatedAt, &r.LastSeenAt); err != nil {
+		var limit sql.NullInt64
+		if err := rows.Scan(&r.ID, &r.GitHubID, &r.Login, &blocked, &limit, &r.CreatedAt, &r.LastSeenAt); err != nil {
 			return nil, err
 		}
 		r.Blocked = blocked.Valid
+		r.DailyLimit = int(limit.Int64)
 		out = append(out, r)
 	}
 	return out, rows.Err()

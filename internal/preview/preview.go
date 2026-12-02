@@ -93,6 +93,14 @@ type Created struct {
 	Remaining int
 }
 
+// LimitFor is the daily preview limit of u: its own when set, else DailyLimit.
+func LimitFor(u account.User) int {
+	if u.DailyLimit > 0 {
+		return u.DailyLimit
+	}
+	return DailyLimit
+}
+
 var idEncoding = base32.StdEncoding.WithPadding(base32.NoPadding)
 
 func newID() (string, error) {
@@ -118,7 +126,7 @@ func validID(id string) bool {
 func (s *Service) day(t time.Time) string { return t.UTC().Format(usageDayFormat) }
 
 // Create stores a preview for u and spends one from today's quota (the UTC
-// day), or returns ErrQuota when the day's limit is spent.
+// day), or returns ErrQuota when the account's daily limit is spent.
 func (s *Service) Create(ctx context.Context, u account.User, source string, seed *int) (Created, error) {
 	id, err := newID()
 	if err != nil {
@@ -143,7 +151,8 @@ func (s *Service) Create(ctx context.Context, u account.User, source string, see
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return Created{}, err
 	}
-	if used >= DailyLimit {
+	limit := LimitFor(u)
+	if used >= limit {
 		return Created{}, ErrQuota
 	}
 	if _, err := tx.ExecContext(ctx,
@@ -159,7 +168,7 @@ func (s *Service) Create(ctx context.Context, u account.User, source string, see
 	if err := tx.Commit(); err != nil {
 		return Created{}, err
 	}
-	return Created{ID: id, ExpiresAt: expires, Remaining: DailyLimit - used - 1}, nil
+	return Created{ID: id, ExpiresAt: expires, Remaining: limit - used - 1}, nil
 }
 
 // Lookup returns the live preview id: ErrNotFound for an unknown id and

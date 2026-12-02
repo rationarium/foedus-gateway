@@ -39,7 +39,7 @@ func (s *Service) CreateHandler() http.Handler {
 		c, err := s.Create(r.Context(), u, req.Source, req.Seed)
 		if errors.Is(err, ErrQuota) {
 			api.WriteError(w, http.StatusTooManyRequests, api.ErrQuotaExhausted,
-				fmt.Sprintf("%d previews a day; the quota resets at 00:00 UTC", DailyLimit))
+				fmt.Sprintf("%d previews a day; the quota resets at 00:00 UTC", LimitFor(u)))
 			return
 		}
 		if err != nil {

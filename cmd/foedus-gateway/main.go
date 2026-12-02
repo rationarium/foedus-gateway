@@ -2,7 +2,7 @@
 // the daily preview quota, and the only path to the renderer.
 //
 //	foedus-gateway serve
-//	foedus-gateway block <login> | unblock <login> | token <login> | users
+//	foedus-gateway block <login> | unblock <login> | token <login> | quota <login> <n|default> | users
 package main
 
 import (
@@ -30,7 +30,7 @@ type app struct {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: foedus-gateway serve | block <login> | unblock <login> | token <login> | users")
+		fmt.Fprintln(os.Stderr, "usage: foedus-gateway serve | block <login> | unblock <login> | token <login> | quota <login> <n|default> | users")
 		os.Exit(2)
 	}
 	cfg, err := config.FromEnv()
