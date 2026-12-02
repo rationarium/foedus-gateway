@@ -52,7 +52,26 @@ func TestOperatorCommands(t *testing.T) {
 		t.Errorf("minted token does not resolve: %v %+v", ok, got)
 	}
 
-	for _, c := range [][]string{{"block", "nobody"}, {"token", "nobody"}, {"block"}, {"bogus"}} {
+	if out, err := run("quota", "octocat", "50"); err != nil || !strings.Contains(out, "50 a day") {
+		t.Errorf("quota 50: %q %v", out, err)
+	}
+	if got, _ := account.UserByID(st, u.ID); got.DailyLimit != 50 {
+		t.Errorf("DailyLimit = %d, want 50", got.DailyLimit)
+	}
+	if out, _ := run("users"); !strings.Contains(out, "50 a day") {
+		t.Errorf("users lacks the limit: %q", out)
+	}
+	if out, err := run("quota", "octocat", "default"); err != nil || !strings.Contains(out, "10 a day") {
+		t.Errorf("quota default: %q %v", out, err)
+	}
+	if got, _ := account.UserByID(st, u.ID); got.DailyLimit != 0 {
+		t.Errorf("DailyLimit = %d, want 0", got.DailyLimit)
+	}
+	if out, _ := run("users"); !strings.Contains(out, "10 a day") {
+		t.Errorf("users lacks the default limit: %q", out)
+	}
+
+	for _, c := range [][]string{{"quota", "octocat", "0"}, {"quota", "octocat", "10001"}, {"quota", "octocat", "-3"}, {"quota", "octocat", "many"}, {"quota", "octocat"}, {"quota", "nobody", "5"}, {"block", "nobody"}, {"token", "nobody"}, {"block"}, {"bogus"}} {
 		if _, err := run(c[0], c[1:]...); err == nil {
 			t.Errorf("%v: want an error", c)
 		}

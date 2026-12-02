@@ -53,3 +53,19 @@ func TestMigration003DropsSessionsValidAfter(t *testing.T) {
 		t.Fatal("users has no columns")
 	}
 }
+
+func TestMigration004AddsNullableDailyLimit(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "gateway.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var notnull int
+	err = s.DB.QueryRow(`SELECT "notnull" FROM pragma_table_info('users') WHERE name = 'daily_limit'`).Scan(&notnull)
+	if err != nil {
+		t.Fatalf("users has no daily_limit: %v", err)
+	}
+	if notnull != 0 {
+		t.Error("daily_limit is NOT NULL")
+	}
+}
