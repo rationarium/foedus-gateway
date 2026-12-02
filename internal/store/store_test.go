@@ -1,6 +1,7 @@
 package store
 
 import (
+	"io/fs"
 	"path/filepath"
 	"testing"
 )
@@ -20,8 +21,9 @@ func TestOpenCreatesTablesAndIsIdempotent(t *testing.T) {
 		}
 		var applied int
 		s.DB.QueryRow(`SELECT count(*) FROM schema_migrations`).Scan(&applied)
-		if applied != 2 {
-			t.Fatalf("open %d: %d migrations recorded, want 2", i, applied)
+		files, _ := fs.Glob(migrations, "migrations/*.sql")
+		if applied != len(files) {
+			t.Fatalf("open %d: %d migrations recorded, want %d", i, applied, len(files))
 		}
 		s.Close()
 	}

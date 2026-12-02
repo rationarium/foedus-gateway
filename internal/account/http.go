@@ -100,7 +100,7 @@ func (h *handlers) redirectURI() string {
 func (h *handlers) login(w http.ResponseWriter, r *http.Request) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
-		api.WriteError(w, http.StatusInternalServerError, api.ErrBadRequest, "cannot start sign-in")
+		api.WriteError(w, http.StatusInternalServerError, api.ErrInternal, "cannot start sign-in")
 		return
 	}
 	state := base64.RawURLEncoding.EncodeToString(raw)
@@ -163,7 +163,7 @@ func (h *handlers) signedIn(w http.ResponseWriter, r *http.Request, token string
 	u, err := UpsertUser(h.d.Store, gu.ID, gu.Login)
 	if err != nil {
 		log.Printf("account: upsert user: %v", err)
-		api.WriteError(w, http.StatusInternalServerError, api.ErrBadRequest, "cannot record the sign-in")
+		api.WriteError(w, http.StatusInternalServerError, api.ErrInternal, "cannot record the sign-in")
 		return User{}, false
 	}
 	if u.Blocked {
@@ -225,7 +225,7 @@ func (h *handlers) deviceToken(w http.ResponseWriter, r *http.Request) {
 	gt, expires, err := MintToken(h.d.Store, u.ID)
 	if err != nil {
 		log.Printf("account: mint token: %v", err)
-		api.WriteError(w, http.StatusInternalServerError, api.ErrBadRequest, "cannot issue a token")
+		api.WriteError(w, http.StatusInternalServerError, api.ErrInternal, "cannot issue a token")
 		return
 	}
 	api.WriteJSON(w, http.StatusOK, api.DeviceTokenResponse{Token: gt, ExpiresAt: expires, Login: u.Login})

@@ -10,10 +10,10 @@ import (
 )
 
 // routes is the gateway's route table. It also starts the preview sweeper,
-// which runs for the life of the process.
-func (a *app) routes() http.Handler {
+// which runs until ctx ends.
+func (a *app) routes(ctx context.Context) http.Handler {
 	previews := preview.New(a.store, a.renderer, a.cfg.ProblemJWTSecret, a.cfg.PublicURL, nil)
-	go previews.RunSweeper(context.Background(), preview.SweepInterval)
+	go previews.RunSweeper(ctx, preview.SweepInterval)
 
 	deps := account.Deps{Store: a.store, Config: a.cfg}
 	mux := http.NewServeMux()

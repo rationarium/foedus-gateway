@@ -62,16 +62,16 @@ func main() {
 }
 
 func (a *app) serve() error {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 	srv := &http.Server{
 		Addr:              a.cfg.Listen,
-		Handler:           a.routes(),
+		Handler:           a.routes(ctx),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
 	log.Printf("foedus-gateway listening on %s, renderer %s", a.cfg.Listen, a.cfg.RendererInternalURL)

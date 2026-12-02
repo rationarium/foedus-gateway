@@ -20,6 +20,7 @@ const (
 	ErrBadRequest          = "bad_request"
 	ErrForbidden           = "forbidden"
 	ErrRateLimited         = "rate_limited"
+	ErrInternal            = "internal"
 )
 
 // ErrorResponse is the body of every error.

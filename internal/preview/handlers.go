@@ -43,7 +43,7 @@ func (s *Service) CreateHandler() http.Handler {
 			return
 		}
 		if err != nil {
-			api.WriteError(w, http.StatusInternalServerError, api.ErrBadRequest, "could not store the preview")
+			api.WriteError(w, http.StatusInternalServerError, api.ErrInternal, "could not store the preview")
 			return
 		}
 		api.WriteJSON(w, http.StatusCreated, api.PreviewResponse{
@@ -64,13 +64,13 @@ func (s *Service) ViewHandler() http.Handler {
 		}
 		tok, err := s.Sign(p)
 		if err != nil {
-			api.WriteError(w, http.StatusInternalServerError, api.ErrBadRequest, "could not sign the preview")
+			api.WriteError(w, http.StatusInternalServerError, api.ErrInternal, "could not sign the preview")
 			return
 		}
 		form := url.Values{problemJWTField: {tok}}.Encode()
 		req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, "/render-api", strings.NewReader(form))
 		if err != nil {
-			api.WriteError(w, http.StatusInternalServerError, api.ErrBadRequest, "could not build the render request")
+			api.WriteError(w, http.StatusInternalServerError, api.ErrInternal, "could not build the render request")
 			return
 		}
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -131,7 +131,7 @@ func (s *Service) lookupOK(w http.ResponseWriter, err error) bool {
 	case errors.Is(err, ErrExpired):
 		api.WriteError(w, http.StatusGone, api.ErrExpired, "this preview has expired")
 	default:
-		api.WriteError(w, http.StatusInternalServerError, api.ErrBadRequest, "could not read the preview")
+		api.WriteError(w, http.StatusInternalServerError, api.ErrInternal, "could not read the preview")
 	}
 	return false
 }
