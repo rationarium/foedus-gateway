@@ -59,7 +59,7 @@ func (s *Service) CreateHandler() http.Handler {
 func (s *Service) ViewHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p, err := s.Lookup(r.Context(), r.PathValue("id"))
-		if !s.lookupOK(w, err) {
+		if !s.lookupOK(w, r, err) {
 			return
 		}
 		tok, err := s.Sign(p)
@@ -106,7 +106,7 @@ func (s *Service) Guard(next http.Handler) http.Handler {
 			api.WriteError(w, http.StatusForbidden, api.ErrForbidden, "the problemJWT is not one this gateway signed")
 			return
 		}
-		if _, err := s.Lookup(r.Context(), claims.Preview); !s.lookupOK(w, err) {
+		if _, err := s.Lookup(r.Context(), claims.Preview); !s.lookupOK(w, r, err) {
 			return
 		}
 		if allowed, wait := s.limiter.allow(claims.Preview, s.Now()); !allowed {
@@ -121,14 +121,25 @@ func (s *Service) Guard(next http.Handler) http.Handler {
 }
 
 // lookupOK writes the answer for a failed Lookup and reports whether the
-// preview is live.
-func (s *Service) lookupOK(w http.ResponseWriter, err error) bool {
+// preview is live. A browser (Accept names text/html) gets a page for a missing
+// or expired preview; every other caller gets the JSON error.
+func (s *Service) lookupOK(w http.ResponseWriter, r *http.Request, err error) bool {
 	switch {
 	case err == nil:
 		return true
 	case errors.Is(err, ErrNotFound):
+		if wantsHTML(r) {
+			writePage(w, http.StatusNotFound, "No preview here",
+				"The link may be mistyped, or the preview expired more than a day ago; preview the problem again from the pg-author plugin.")
+			return false
+		}
 		api.WriteError(w, http.StatusNotFound, api.ErrNotFound, "no such preview")
 	case errors.Is(err, ErrExpired):
+		if wantsHTML(r) {
+			writePage(w, http.StatusGone, "This preview has expired",
+				"Previews last an hour; preview the problem again from the pg-author plugin, and the sign-in carries over.")
+			return false
+		}
 		api.WriteError(w, http.StatusGone, api.ErrExpired, "this preview has expired")
 	default:
 		api.WriteError(w, http.StatusInternalServerError, api.ErrInternal, "could not read the preview")
