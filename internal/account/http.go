@@ -55,12 +55,12 @@ func resolve(d Deps, r *http.Request) (User, bool) {
 	if err != nil {
 		return User{}, false
 	}
-	id, ok := verifySession(d.Config.SessionKey, c.Value, time.Now())
+	id, issued, ok := verifySession(d.Config.SessionKey, c.Value, time.Now())
 	if !ok {
 		return User{}, false
 	}
-	u, err := UserByID(d.Store, id)
-	if err != nil {
+	u, validAfter, err := sessionUser(d.Store, id)
+	if err != nil || issued.Before(validAfter) {
 		return User{}, false
 	}
 	return u, true
@@ -231,12 +231,20 @@ func (h *handlers) deviceToken(w http.ResponseWriter, r *http.Request) {
 	api.WriteJSON(w, http.StatusOK, api.DeviceTokenResponse{Token: gt, ExpiresAt: expires, Login: u.Login})
 }
 
-// logout revokes the bearer token when the request carries one and clears the
-// session cookie.
+// logout revokes the bearer token when the request carries one, refuses every
+// session cookie issued so far to the user of a valid session cookie, and
+// clears the cookie.
 func (h *handlers) logout(w http.ResponseWriter, r *http.Request) {
 	if token, ok := bearer(r); ok {
 		if err := RevokeToken(h.d.Store, token); err != nil {
 			log.Printf("account: revoke token: %v", err)
+		}
+	}
+	if c, err := r.Cookie(sessionCookie); err == nil {
+		if id, _, ok := verifySession(h.d.Config.SessionKey, c.Value, time.Now()); ok {
+			if err := RevokeSessions(h.d.Store, id); err != nil {
+				log.Printf("account: revoke sessions: %v", err)
+			}
 		}
 	}
 	http.SetCookie(w, clearCookie(sessionCookie, "/"))

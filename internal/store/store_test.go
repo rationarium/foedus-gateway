@@ -20,8 +20,8 @@ func TestOpenCreatesTablesAndIsIdempotent(t *testing.T) {
 		}
 		var applied int
 		s.DB.QueryRow(`SELECT count(*) FROM schema_migrations`).Scan(&applied)
-		if applied != 1 {
-			t.Fatalf("open %d: %d migrations recorded, want 1", i, applied)
+		if applied != 2 {
+			t.Fatalf("open %d: %d migrations recorded, want 2", i, applied)
 		}
 		s.Close()
 	}

@@ -2,8 +2,10 @@ package account
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -399,18 +401,18 @@ func TestSessionCookieIntegrity(t *testing.T) {
 	with := func(v string) func(*http.Request) {
 		return func(r *http.Request) { r.AddCookie(&http.Cookie{Name: sessionCookie, Value: v}) }
 	}
-	if code := e.probe(with(signSession(key, u.ID, now.Add(time.Hour)))); code != http.StatusOK {
+	if code := e.probe(with(signSession(key, u.ID, now.Add(time.Hour), now))); code != http.StatusOK {
 		t.Errorf("valid: %d", code)
 	}
-	if code := e.probe(with(signSession(key, u.ID, now.Add(-time.Second)))); code != http.StatusUnauthorized {
+	if code := e.probe(with(signSession(key, u.ID, now.Add(-time.Second), now))); code != http.StatusUnauthorized {
 		t.Errorf("expired: %d", code)
 	}
-	if code := e.probe(with(signSession("another-key", u.ID, now.Add(time.Hour)))); code != http.StatusUnauthorized {
+	if code := e.probe(with(signSession("another-key", u.ID, now.Add(time.Hour), now))); code != http.StatusUnauthorized {
 		t.Errorf("wrong key: %d", code)
 	}
-	good := signSession(key, u.ID, now.Add(time.Hour))
+	good := signSession(key, u.ID, now.Add(time.Hour), now)
 	_, sig, _ := strings.Cut(good, ".")
-	forged := signSession(key, u.ID+1, now.Add(time.Hour))
+	forged := signSession(key, u.ID+1, now.Add(time.Hour), now)
 	forgedPayload, _, _ := strings.Cut(forged, ".")
 	if code := e.probe(with(forgedPayload + "." + sig)); code != http.StatusUnauthorized {
 		t.Errorf("payload swapped under another signature: %d", code)
@@ -421,8 +423,78 @@ func TestSessionCookieIntegrity(t *testing.T) {
 		}
 	}
 	SetBlocked(e.d.Store, "someone", true)
-	if code := e.probe(with(signSession(key, u.ID, now.Add(time.Hour)))); code != http.StatusForbidden {
+	if code := e.probe(with(signSession(key, u.ID, now.Add(time.Hour), now))); code != http.StatusForbidden {
 		t.Errorf("blocked session: %d, want 403", code)
+	}
+}
+
+// legacySession signs a cookie value in the format issued before issue times.
+func legacySession(key string, userID int64, expires time.Time) string {
+	payload := fmt.Sprintf("%d.%d", userID, expires.Unix())
+	return base64.RawURLEncoding.EncodeToString([]byte(payload)) + "." +
+		base64.RawURLEncoding.EncodeToString(mac(key, "session", payload))
+}
+
+func signIn(t *testing.T, e *env) *http.Cookie {
+	state, c := startLogin(t, e)
+	rec := callback(e, state, "goodcode", c)
+	s := cookie(rec, sessionCookie)
+	if rec.Code != http.StatusFound || s == nil {
+		t.Fatalf("sign-in: %d %v", rec.Code, s)
+	}
+	return s
+}
+
+func withCookie(c *http.Cookie) func(*http.Request) {
+	return func(r *http.Request) { r.AddCookie(c) }
+}
+
+func TestLogoutRevokesIssuedSessions(t *testing.T) {
+	e := newEnv(t)
+	first := signIn(t, e)
+	if code := e.probe(withCookie(first)); code != http.StatusOK {
+		t.Fatalf("before logout: %d", code)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/auth/logout", nil)
+	r.AddCookie(first)
+	if rec := e.do(r); rec.Code != http.StatusNoContent {
+		t.Fatalf("logout: %d", rec.Code)
+	}
+	if code := e.probe(withCookie(first)); code != http.StatusUnauthorized {
+		t.Errorf("captured cookie after logout: %d, want 401", code)
+	}
+	second := signIn(t, e)
+	if code := e.probe(withCookie(second)); code != http.StatusOK {
+		t.Errorf("sign-in after logout: %d, want 200", code)
+	}
+	if code := e.probe(withCookie(first)); code != http.StatusUnauthorized {
+		t.Errorf("old cookie after new sign-in: %d, want 401", code)
+	}
+}
+
+func TestLegacyCookieSurvivesUntilLogout(t *testing.T) {
+	e := newEnv(t)
+	u, _ := UpsertUser(e.d.Store, 7, "someone")
+	old := &http.Cookie{Name: sessionCookie, Value: legacySession(e.d.Config.SessionKey, u.ID, time.Now().Add(time.Hour))}
+	if code := e.probe(withCookie(old)); code != http.StatusOK {
+		t.Fatalf("legacy cookie: %d, want 200", code)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/auth/logout", nil)
+	r.AddCookie(old)
+	e.do(r)
+	if code := e.probe(withCookie(old)); code != http.StatusUnauthorized {
+		t.Errorf("legacy cookie after logout: %d, want 401", code)
+	}
+}
+
+func TestLogoutWithoutValidSessionRevokesNothing(t *testing.T) {
+	e := newEnv(t)
+	c := signIn(t, e)
+	r := httptest.NewRequest(http.MethodPost, "/auth/logout", nil)
+	r.AddCookie(&http.Cookie{Name: sessionCookie, Value: "forged.value"})
+	e.do(r)
+	if code := e.probe(withCookie(c)); code != http.StatusOK {
+		t.Errorf("session after unauthenticated logout: %d, want 200", code)
 	}
 }
 
