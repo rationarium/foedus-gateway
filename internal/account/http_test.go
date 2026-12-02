@@ -17,46 +17,28 @@ import (
 	"github.com/rationarium/foedus-gateway/internal/store"
 )
 
-// fakeGitHub stands in for github.com and api.github.com.
+// fakeGitHub stands in for api.github.com.
 type fakeGitHub struct {
-	deviceError string // error code the device token endpoint answers with, if any
-	user        string // JSON body of GET /user
-	srv         *httptest.Server
+	user     string // JSON body of GET /user
+	clientID string // x-oauth-client-id header GET /user answers with; empty omits it
+	status   int    // status GET /user answers with when not 200
+	srv      *httptest.Server
 }
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
-	f := &fakeGitHub{user: `{"id": 4242, "login": "octocat"}`}
+	f := &fakeGitHub{user: `{"id": 4242, "login": "octocat"}`, clientID: "cid"}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /login/device/code", func(w http.ResponseWriter, r *http.Request) {
-		r.ParseForm()
-		if r.Header.Get("Accept") != "application/json" || r.Form.Get("client_id") != "cid" {
-			http.Error(w, "bad request", http.StatusBadRequest)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"device_code":"dev123","user_code":"ABCD-1234","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}`))
-	})
-	mux.HandleFunc("POST /login/oauth/access_token", func(w http.ResponseWriter, r *http.Request) {
-		r.ParseForm()
-		w.Header().Set("Content-Type", "application/json")
-		if r.Form.Get("grant_type") != "" {
-			if r.Form.Get("grant_type") != "urn:ietf:params:oauth:grant-type:device_code" || r.Form.Get("device_code") != "dev123" {
-				w.Write([]byte(`{"error":"incorrect_device_code"}`))
-				return
-			}
-			if f.deviceError != "" {
-				w.Write([]byte(`{"error":"` + f.deviceError + `"}`))
-				return
-			}
-			w.Write([]byte(`{"access_token":"gho_device","token_type":"bearer"}`))
-			return
-		}
-		w.Write([]byte(`{"error":"unsupported_grant_type"}`))
-	})
 	mux.HandleFunc("GET /user", func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer gho_") {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
+		}
+		if f.status != 0 {
+			http.Error(w, "refused", f.status)
+			return
+		}
+		if f.clientID != "" {
+			w.Header().Set("X-OAuth-Client-Id", f.clientID)
 		}
 		w.Write([]byte(f.user))
 	})
@@ -105,9 +87,20 @@ func (e *env) probe(mod func(*http.Request)) int {
 	return e.do(r).Code
 }
 
-func (e *env) pollDevice(t *testing.T) *httptest.ResponseRecorder {
-	r := httptest.NewRequest(http.MethodPost, "/auth/device/token", strings.NewReader(`{"device_code":"dev123"}`))
-	return e.do(r)
+func (e *env) signIn(t *testing.T) *httptest.ResponseRecorder {
+	return e.signInWith(`{"github_token":"gho_abc"}`)
+}
+
+func (e *env) signInWith(body string) *httptest.ResponseRecorder {
+	return e.do(httptest.NewRequest(http.MethodPost, "/auth/github", strings.NewReader(body)))
+}
+
+func (e *env) userCount(t *testing.T) int {
+	var n int
+	if err := e.d.Store.DB.QueryRow(`SELECT count(*) FROM users`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
 
 func errCode(t *testing.T, rec *httptest.ResponseRecorder) string {
@@ -118,60 +111,87 @@ func errCode(t *testing.T, rec *httptest.ResponseRecorder) string {
 	return er.Error
 }
 
-func cookie(rec *httptest.ResponseRecorder, name string) *http.Cookie {
-	for _, c := range rec.Result().Cookies() {
-		if c.Name == name {
-			return c
-		}
-	}
-	return nil
-}
-
-func TestDeviceStart(t *testing.T) {
+func TestGitHubConfig(t *testing.T) {
 	e := newEnv(t)
-	rec := e.do(httptest.NewRequest(http.MethodPost, "/auth/device", nil))
+	rec := e.do(httptest.NewRequest(http.MethodGet, "/auth/github", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body)
 	}
-	var got api.DeviceStartResponse
+	var got api.GitHubConfigResponse
 	json.Unmarshal(rec.Body.Bytes(), &got)
-	if got.DeviceCode != "dev123" || got.UserCode != "ABCD-1234" || got.Interval != 5 || got.ExpiresIn != 900 {
-		t.Errorf("response %+v", got)
+	want := api.GitHubConfigResponse{
+		ClientID:      "cid",
+		DeviceCodeURL: e.gh.srv.URL + "/login/device/code",
+		TokenURL:      e.gh.srv.URL + "/login/oauth/access_token",
 	}
+	if got != want {
+		t.Errorf("config %+v, want %+v", got, want)
+	}
+}
+
+func TestDeviceRoutesAreGone(t *testing.T) {
+	e := newEnv(t)
+	for _, p := range []string{"/auth/device", "/auth/device/token"} {
+		if rec := e.do(httptest.NewRequest(http.MethodPost, p, strings.NewReader(`{}`))); rec.Code != http.StatusNotFound {
+			t.Errorf("POST %s: %d, want 404", p, rec.Code)
+		}
+	}
+}
+
+func TestSignInRefusals(t *testing.T) {
+	e := newEnv(t)
+	cases := []struct {
+		name     string
+		body     string
+		clientID string
+		status   int
+		want     int
+		code     string
+	}{
+		{"another app's client id", `{"github_token":"gho_abc"}`, "Iv23other", 0, http.StatusForbidden, api.ErrWrongApp},
+		{"no x-oauth-client-id header", `{"github_token":"gho_abc"}`, "", 0, http.StatusForbidden, api.ErrWrongApp},
+		{"GitHub refuses the token", `{"github_token":"gho_abc"}`, "cid", http.StatusUnauthorized, http.StatusUnauthorized, api.ErrUnauthenticated},
+		{"GitHub answers 500", `{"github_token":"gho_abc"}`, "cid", http.StatusInternalServerError, http.StatusBadGateway, ""},
+		{"empty body", ``, "cid", 0, http.StatusBadRequest, api.ErrBadRequest},
+		{"no token", `{}`, "cid", 0, http.StatusBadRequest, api.ErrBadRequest},
+		{"oversized body", `{"github_token":"` + strings.Repeat("a", 5000) + `"}`, "cid", 0, http.StatusBadRequest, api.ErrBadRequest},
+	}
+	for _, c := range cases {
+		e.gh.clientID, e.gh.status = c.clientID, c.status
+		rec := e.signInWith(c.body)
+		if rec.Code != c.want || (c.code != "" && errCode(t, rec) != c.code) {
+			t.Errorf("%s: %d %s, want %d %s", c.name, rec.Code, rec.Body, c.want, c.code)
+		}
+		if n := e.userCount(t); n != 0 {
+			t.Errorf("%s: %d users created, want none", c.name, n)
+		}
+	}
+}
+
+func TestSignInUnreachableGitHub(t *testing.T) {
+	e := newEnv(t)
 	e.gh.srv.Close()
-	if rec := e.do(httptest.NewRequest(http.MethodPost, "/auth/device", nil)); rec.Code != http.StatusBadGateway {
+	if rec := e.signIn(t); rec.Code != http.StatusBadGateway {
 		t.Errorf("unreachable GitHub: %d, want 502", rec.Code)
 	}
-}
-
-func TestDeviceFlowPendingCodes(t *testing.T) {
-	e := newEnv(t)
-	for _, code := range []string{"authorization_pending", "slow_down", "expired_token", "access_denied"} {
-		e.gh.deviceError = code
-		rec := e.pollDevice(t)
-		if rec.Code != http.StatusBadRequest || errCode(t, rec) != code {
-			t.Errorf("%s: %d %s", code, rec.Code, rec.Body)
-		}
-	}
-	e.gh.deviceError = "incorrect_device_code"
-	if rec := e.pollDevice(t); rec.Code != http.StatusBadRequest || errCode(t, rec) != api.ErrBadRequest {
-		t.Errorf("unknown code: %d %s", rec.Code, rec.Body)
-	}
-	if rec := e.do(httptest.NewRequest(http.MethodPost, "/auth/device/token", strings.NewReader(`{}`))); rec.Code != http.StatusBadRequest {
-		t.Errorf("no device_code: %d", rec.Code)
+	if n := e.userCount(t); n != 0 {
+		t.Errorf("%d users created, want none", n)
 	}
 }
 
-func TestDeviceFlowSuccess(t *testing.T) {
+func TestSignInSuccess(t *testing.T) {
 	e := newEnv(t)
-	rec := e.pollDevice(t)
+	rec := e.signIn(t)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body)
 	}
-	var got api.DeviceTokenResponse
+	var got api.SignInResponse
 	json.Unmarshal(rec.Body.Bytes(), &got)
 	if got.Token == "" || got.Login != "octocat" {
 		t.Fatalf("response %+v", got)
+	}
+	if n := e.userCount(t); n != 1 {
+		t.Errorf("%d users, want 1", n)
 	}
 	if d := time.Until(got.ExpiresAt); d < 29*24*time.Hour || d > 31*24*time.Hour {
 		t.Errorf("expires in %v, want about 30 days", d)
@@ -206,8 +226,8 @@ func TestDeviceFlowSuccess(t *testing.T) {
 
 func TestExpiredTokenIs401(t *testing.T) {
 	e := newEnv(t)
-	var got api.DeviceTokenResponse
-	json.Unmarshal(e.pollDevice(t).Body.Bytes(), &got)
+	var got api.SignInResponse
+	json.Unmarshal(e.signIn(t).Body.Bytes(), &got)
 	past := time.Now().UTC().Add(-time.Minute).Format(store.TimeFormat)
 	if _, err := e.d.Store.DB.Exec(`UPDATE tokens SET expires_at = ?`, past); err != nil {
 		t.Fatal(err)
@@ -219,8 +239,8 @@ func TestExpiredTokenIs401(t *testing.T) {
 
 func TestBlockedUser(t *testing.T) {
 	e := newEnv(t)
-	var got api.DeviceTokenResponse
-	json.Unmarshal(e.pollDevice(t).Body.Bytes(), &got)
+	var got api.SignInResponse
+	json.Unmarshal(e.signIn(t).Body.Bytes(), &got)
 	bearer := func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+got.Token) }
 
 	if err := SetBlocked(e.d.Store, "OctoCat", true); err != nil {
@@ -229,9 +249,9 @@ func TestBlockedUser(t *testing.T) {
 	if code := e.probe(bearer); code != http.StatusForbidden {
 		t.Errorf("blocked on Require: %d, want 403", code)
 	}
-	rec := e.pollDevice(t)
+	rec := e.signIn(t)
 	if rec.Code != http.StatusForbidden || errCode(t, rec) != api.ErrBlocked {
-		t.Errorf("blocked on device token: %d %s", rec.Code, rec.Body)
+		t.Errorf("blocked on sign-in: %d %s", rec.Code, rec.Body)
 	}
 
 	if err := SetBlocked(e.d.Store, "octocat", false); err != nil {
@@ -240,8 +260,8 @@ func TestBlockedUser(t *testing.T) {
 	if code := e.probe(bearer); code != http.StatusOK {
 		t.Errorf("after unblock: %d, want 200", code)
 	}
-	if rec := e.pollDevice(t); rec.Code != http.StatusOK {
-		t.Errorf("device token after unblock: %d", rec.Code)
+	if rec := e.signIn(t); rec.Code != http.StatusOK {
+		t.Errorf("sign-in after unblock: %d", rec.Code)
 	}
 	if err := SetBlocked(e.d.Store, "nobody", true); err != ErrNoUser {
 		t.Errorf("unknown login: %v", err)
@@ -250,8 +270,8 @@ func TestBlockedUser(t *testing.T) {
 
 func TestLogoutRevokesToken(t *testing.T) {
 	e := newEnv(t)
-	var got api.DeviceTokenResponse
-	json.Unmarshal(e.pollDevice(t).Body.Bytes(), &got)
+	var got api.SignInResponse
+	json.Unmarshal(e.signIn(t).Body.Bytes(), &got)
 	r := httptest.NewRequest(http.MethodPost, "/auth/logout", nil)
 	r.Header.Set("Authorization", "Bearer "+got.Token)
 	if rec := e.do(r); rec.Code != http.StatusNoContent {
@@ -264,8 +284,8 @@ func TestLogoutRevokesToken(t *testing.T) {
 
 func TestLogoutWithoutTokenRevokesNothing(t *testing.T) {
 	e := newEnv(t)
-	var got api.DeviceTokenResponse
-	json.Unmarshal(e.pollDevice(t).Body.Bytes(), &got)
+	var got api.SignInResponse
+	json.Unmarshal(e.signIn(t).Body.Bytes(), &got)
 	bearer := func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+got.Token) }
 	if rec := e.do(httptest.NewRequest(http.MethodPost, "/auth/logout", nil)); rec.Code != http.StatusNoContent {
 		t.Fatalf("logout without a token: %d", rec.Code)
@@ -299,8 +319,8 @@ func TestSessionCookieResolvesNoUser(t *testing.T) {
 			t.Errorf("cookie %q: %d, want 401", c.Value, code)
 		}
 	}
-	var got api.DeviceTokenResponse
-	json.Unmarshal(e.pollDevice(t).Body.Bytes(), &got)
+	var got api.SignInResponse
+	json.Unmarshal(e.signIn(t).Body.Bytes(), &got)
 	both := func(r *http.Request) {
 		r.AddCookie(cookies[0])
 		r.Header.Set("Authorization", "Bearer "+got.Token)

@@ -1,6 +1,7 @@
 package account
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"log"
@@ -58,85 +59,57 @@ type handlers struct {
 	gh *github.Client
 }
 
-// RegisterRoutes adds POST /auth/device, POST /auth/device/token and
+// RegisterRoutes adds GET /auth/github, POST /auth/github and
 // POST /auth/logout to mux.
 func RegisterRoutes(mux *http.ServeMux, d Deps) {
 	h := &handlers{d: d, gh: github.New(d.Config.GitHubURL, d.Config.GitHubAPIURL, d.Config.GitHubClientID)}
-	mux.HandleFunc("POST /auth/device", h.deviceStart)
-	mux.HandleFunc("POST /auth/device/token", h.deviceToken)
+	mux.HandleFunc("GET /auth/github", h.githubConfig)
+	mux.HandleFunc("POST /auth/github", h.githubSignIn)
 	mux.HandleFunc("POST /auth/logout", h.logout)
 }
 
-// signedIn reads the GitHub profile token belongs to and upserts the user. The
-// GitHub token goes no further. It answers the error itself and reports false
-// when the sign-in cannot go on, including for a blocked user.
-func (h *handlers) signedIn(w http.ResponseWriter, r *http.Request, token string) (User, bool) {
-	gu, err := h.gh.User(r.Context(), token)
-	if err != nil {
+// githubConfig tells a client where to run GitHub's device flow.
+func (h *handlers) githubConfig(w http.ResponseWriter, r *http.Request) {
+	base := strings.TrimRight(h.d.Config.GitHubURL, "/")
+	api.WriteJSON(w, http.StatusOK, api.GitHubConfigResponse{
+		ClientID:      h.d.Config.GitHubClientID,
+		DeviceCodeURL: base + "/login/device/code",
+		TokenURL:      base + "/login/oauth/access_token",
+	})
+}
+
+// githubSignIn exchanges a GitHub token for a gateway token. The token is
+// accepted only when GitHub reports it was issued to the gateway's own app. The
+// GitHub token goes no further than the GET /user call.
+func (h *handlers) githubSignIn(w http.ResponseWriter, r *http.Request) {
+	var req api.GitHubTokenRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil || req.GitHubToken == "" {
+		api.WriteError(w, http.StatusBadRequest, api.ErrBadRequest, "github_token is required")
+		return
+	}
+	gu, err := h.gh.User(r.Context(), req.GitHubToken)
+	switch {
+	case errors.Is(err, github.ErrTokenRefused):
+		api.WriteError(w, http.StatusUnauthorized, api.ErrUnauthenticated, "GitHub refused the token")
+		return
+	case err != nil:
 		log.Printf("account: github user: %v", err)
 		api.WriteError(w, http.StatusBadGateway, api.ErrBadRequest, "GitHub did not return a profile")
-		return User{}, false
+		return
+	}
+	want := h.d.Config.GitHubClientID
+	if want == "" || subtle.ConstantTimeCompare([]byte(gu.ClientID), []byte(want)) != 1 {
+		api.WriteError(w, http.StatusForbidden, api.ErrWrongApp, "the token was not issued to this node's GitHub app")
+		return
 	}
 	u, err := UpsertUser(h.d.Store, gu.ID, gu.Login)
 	if err != nil {
 		log.Printf("account: upsert user: %v", err)
 		api.WriteError(w, http.StatusInternalServerError, api.ErrInternal, "cannot record the sign-in")
-		return User{}, false
+		return
 	}
 	if u.Blocked {
 		api.WriteError(w, http.StatusForbidden, api.ErrBlocked, "this account is blocked")
-		return User{}, false
-	}
-	return u, true
-}
-
-func (h *handlers) deviceStart(w http.ResponseWriter, r *http.Request) {
-	dc, err := h.gh.StartDevice(r.Context())
-	if err != nil {
-		log.Printf("account: device start: %v", err)
-		api.WriteError(w, http.StatusBadGateway, api.ErrBadRequest, "GitHub could not start the device flow")
-		return
-	}
-	api.WriteJSON(w, http.StatusOK, api.DeviceStartResponse{
-		DeviceCode:      dc.DeviceCode,
-		UserCode:        dc.UserCode,
-		VerificationURI: dc.VerificationURI,
-		ExpiresIn:       dc.ExpiresIn,
-		Interval:        dc.Interval,
-	})
-}
-
-// devicePending are the codes GitHub's token endpoint answers 200 with while
-// the device is not yet authorized; they pass through as a 400 with that code.
-var devicePending = map[string]bool{
-	"authorization_pending": true,
-	"slow_down":             true,
-	"expired_token":         true,
-	"access_denied":         true,
-}
-
-func (h *handlers) deviceToken(w http.ResponseWriter, r *http.Request) {
-	var req api.DeviceTokenRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil || req.DeviceCode == "" {
-		api.WriteError(w, http.StatusBadRequest, api.ErrBadRequest, "device_code is required")
-		return
-	}
-	token, err := h.gh.PollDevice(r.Context(), req.DeviceCode)
-	if err != nil {
-		var oe *github.OAuthError
-		switch {
-		case errors.As(err, &oe) && devicePending[oe.Code]:
-			api.WriteError(w, http.StatusBadRequest, oe.Code, "device flow: "+oe.Code)
-		case errors.As(err, &oe):
-			api.WriteError(w, http.StatusBadRequest, api.ErrBadRequest, "GitHub rejected the device code")
-		default:
-			log.Printf("account: device poll: %v", err)
-			api.WriteError(w, http.StatusBadGateway, api.ErrBadRequest, "GitHub is unreachable")
-		}
-		return
-	}
-	u, ok := h.signedIn(w, r, token)
-	if !ok {
 		return
 	}
 	gt, expires, err := MintToken(h.d.Store, u.ID)
@@ -145,7 +118,7 @@ func (h *handlers) deviceToken(w http.ResponseWriter, r *http.Request) {
 		api.WriteError(w, http.StatusInternalServerError, api.ErrInternal, "cannot issue a token")
 		return
 	}
-	api.WriteJSON(w, http.StatusOK, api.DeviceTokenResponse{Token: gt, ExpiresAt: expires, Login: u.Login})
+	api.WriteJSON(w, http.StatusOK, api.SignInResponse{Token: gt, ExpiresAt: expires, Login: u.Login})
 }
 
 // logout revokes the bearer token when the request carries one.
