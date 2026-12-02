@@ -2,13 +2,11 @@ package account
 
 import (
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -53,11 +51,7 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 			w.Write([]byte(`{"access_token":"gho_device","token_type":"bearer"}`))
 			return
 		}
-		if r.Form.Get("code") != "goodcode" || r.Form.Get("client_secret") != "csecret" {
-			w.Write([]byte(`{"error":"bad_verification_code"}`))
-			return
-		}
-		w.Write([]byte(`{"access_token":"gho_web","token_type":"bearer"}`))
+		w.Write([]byte(`{"error":"unsupported_grant_type"}`))
 	})
 	mux.HandleFunc("GET /user", func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer gho_") {
@@ -85,12 +79,10 @@ func newEnv(t *testing.T) *env {
 	t.Cleanup(func() { st.Close() })
 	gh := newFakeGitHub(t)
 	d := Deps{Store: st, Config: config.Config{
-		PublicURL:          "https://node.example",
-		GitHubClientID:     "cid",
-		GitHubClientSecret: "csecret",
-		SessionKey:         "session-key-for-tests",
-		GitHubURL:          gh.srv.URL,
-		GitHubAPIURL:       gh.srv.URL,
+		PublicURL:      "https://node.example",
+		GitHubClientID: "cid",
+		GitHubURL:      gh.srv.URL,
+		GitHubAPIURL:   gh.srv.URL,
 	}}
 	mux := http.NewServeMux()
 	RegisterRoutes(mux, d)
@@ -270,238 +262,50 @@ func TestLogoutRevokesToken(t *testing.T) {
 	}
 }
 
-// startLogin runs GET /auth/login and returns the state GitHub would echo
-// back and the cookie that holds it.
-func startLogin(t *testing.T, e *env) (string, *http.Cookie) {
-	rec := e.do(httptest.NewRequest(http.MethodGet, "/auth/login", nil))
-	if rec.Code != http.StatusFound {
-		t.Fatalf("login: %d", rec.Code)
+func TestLogoutWithoutTokenRevokesNothing(t *testing.T) {
+	e := newEnv(t)
+	var got api.DeviceTokenResponse
+	json.Unmarshal(e.pollDevice(t).Body.Bytes(), &got)
+	bearer := func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+got.Token) }
+	if rec := e.do(httptest.NewRequest(http.MethodPost, "/auth/logout", nil)); rec.Code != http.StatusNoContent {
+		t.Fatalf("logout without a token: %d", rec.Code)
 	}
-	loc, err := url.Parse(rec.Header().Get("Location"))
+	if code := e.probe(bearer); code != http.StatusOK {
+		t.Errorf("token after an anonymous logout: %d, want 200", code)
+	}
+}
+
+func TestBrowserSignInRoutesAreGone(t *testing.T) {
+	e := newEnv(t)
+	for _, p := range []string{"/auth/login", "/auth/callback?code=x&state=y"} {
+		if rec := e.do(httptest.NewRequest(http.MethodGet, p, nil)); rec.Code != http.StatusNotFound {
+			t.Errorf("GET %s: %d, want 404", p, rec.Code)
+		}
+	}
+}
+
+func TestSessionCookieResolvesNoUser(t *testing.T) {
+	e := newEnv(t)
+	u, err := UpsertUser(e.d.Store, 7, "someone")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loc.Scheme+"://"+loc.Host != e.gh.srv.URL || loc.Path != "/login/oauth/authorize" {
-		t.Errorf("redirect to %s", loc)
+	cookies := []*http.Cookie{
+		{Name: "foedus_session", Value: "1"},
+		{Name: "foedus_session", Value: fmt.Sprintf("%d", u.ID)},
 	}
-	q := loc.Query()
-	if q.Get("client_id") != "cid" || q.Get("redirect_uri") != "https://node.example/auth/callback" || q.Get("scope") != "" {
-		t.Errorf("authorize query %v", q)
-	}
-	c := cookie(rec, stateCookie)
-	if c == nil || c.Value != q.Get("state") || len(c.Value) < 32 {
-		t.Fatalf("state cookie %+v, state %q", c, q.Get("state"))
-	}
-	if !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteLaxMode || c.MaxAge <= 0 || c.MaxAge > 900 {
-		t.Errorf("state cookie attributes %+v", c)
-	}
-	return q.Get("state"), c
-}
-
-func callback(e *env, state, code string, c *http.Cookie) *httptest.ResponseRecorder {
-	r := httptest.NewRequest(http.MethodGet, "/auth/callback?code="+code+"&state="+url.QueryEscape(state), nil)
-	if c != nil {
-		r.AddCookie(c)
-	}
-	return e.do(r)
-}
-
-func TestWebFlowWrongState(t *testing.T) {
-	e := newEnv(t)
-	_, c := startLogin(t, e)
-	for name, rec := range map[string]*httptest.ResponseRecorder{
-		"wrong state":     callback(e, "forged", "goodcode", c),
-		"no cookie":       callback(e, c.Value, "goodcode", nil),
-		"empty state":     callback(e, "", "goodcode", c),
-		"state not match": callback(e, c.Value+"x", "goodcode", c),
-	} {
-		if rec.Code != http.StatusBadRequest || errCode(t, rec) != api.ErrBadRequest {
-			t.Errorf("%s: %d %s", name, rec.Code, rec.Body)
-		}
-		if cookie(rec, sessionCookie) != nil {
-			t.Errorf("%s: session cookie set", name)
+	for _, c := range cookies {
+		if code := e.probe(func(r *http.Request) { r.AddCookie(c) }); code != http.StatusUnauthorized {
+			t.Errorf("cookie %q: %d, want 401", c.Value, code)
 		}
 	}
-	var n int
-	e.d.Store.DB.QueryRow(`SELECT count(*) FROM users`).Scan(&n)
-	if n != 0 {
-		t.Errorf("%d users created by failed callbacks", n)
+	var got api.DeviceTokenResponse
+	json.Unmarshal(e.pollDevice(t).Body.Bytes(), &got)
+	both := func(r *http.Request) {
+		r.AddCookie(cookies[0])
+		r.Header.Set("Authorization", "Bearer "+got.Token)
 	}
-}
-
-func TestWebFlowSuccess(t *testing.T) {
-	e := newEnv(t)
-	state, c := startLogin(t, e)
-	rec := callback(e, state, "goodcode", c)
-	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/" {
-		t.Fatalf("callback: %d %s", rec.Code, rec.Body)
-	}
-	if sc := cookie(rec, stateCookie); sc == nil || sc.MaxAge >= 0 {
-		t.Error("state cookie not cleared")
-	}
-	s := cookie(rec, sessionCookie)
-	if s == nil {
-		t.Fatal("no session cookie")
-	}
-	if !s.HttpOnly || !s.Secure || s.SameSite != http.SameSiteLaxMode || s.MaxAge != 30*24*3600 {
-		t.Errorf("session cookie attributes %+v", s)
-	}
-	if code := e.probe(func(r *http.Request) { r.AddCookie(s) }); code != http.StatusOK {
-		t.Errorf("session on Require: %d", code)
-	}
-
-	var login string
-	var n int
-	e.d.Store.DB.QueryRow(`SELECT count(*), max(login) FROM users`).Scan(&n, &login)
-	if n != 1 || login != "octocat" {
-		t.Errorf("users: %d %q", n, login)
-	}
-	// A second sign-in refreshes the login on the same row.
-	e.gh.user = `{"id": 4242, "login": "renamed"}`
-	state, c = startLogin(t, e)
-	callback(e, state, "goodcode", c)
-	e.d.Store.DB.QueryRow(`SELECT count(*), max(login) FROM users`).Scan(&n, &login)
-	if n != 1 || login != "renamed" {
-		t.Errorf("after rename: %d %q", n, login)
-	}
-}
-
-func TestWebFlowBadCodeClearsState(t *testing.T) {
-	e := newEnv(t)
-	state, c := startLogin(t, e)
-	rec := callback(e, state, "badcode", c)
-	if rec.Code != http.StatusBadRequest {
-		t.Errorf("bad code: %d", rec.Code)
-	}
-	if sc := cookie(rec, stateCookie); sc == nil || sc.MaxAge >= 0 {
-		t.Error("state cookie not cleared after a failed callback")
-	}
-	if rec := callback(e, state, "", c); rec.Code != http.StatusBadRequest {
-		t.Errorf("no code: %d", rec.Code)
-	}
-}
-
-func TestWebFlowBlockedUser(t *testing.T) {
-	e := newEnv(t)
-	state, c := startLogin(t, e)
-	callback(e, state, "goodcode", c)
-	SetBlocked(e.d.Store, "octocat", true)
-	state, c = startLogin(t, e)
-	rec := callback(e, state, "goodcode", c)
-	if rec.Code != http.StatusForbidden || cookie(rec, sessionCookie) != nil {
-		t.Errorf("blocked callback: %d, session %v", rec.Code, cookie(rec, sessionCookie))
-	}
-}
-
-func TestSessionCookieIntegrity(t *testing.T) {
-	e := newEnv(t)
-	u, _ := UpsertUser(e.d.Store, 7, "someone")
-	now := time.Now()
-	key := e.d.Config.SessionKey
-	with := func(v string) func(*http.Request) {
-		return func(r *http.Request) { r.AddCookie(&http.Cookie{Name: sessionCookie, Value: v}) }
-	}
-	if code := e.probe(with(signSession(key, u.ID, now.Add(time.Hour), now))); code != http.StatusOK {
-		t.Errorf("valid: %d", code)
-	}
-	if code := e.probe(with(signSession(key, u.ID, now.Add(-time.Second), now))); code != http.StatusUnauthorized {
-		t.Errorf("expired: %d", code)
-	}
-	if code := e.probe(with(signSession("another-key", u.ID, now.Add(time.Hour), now))); code != http.StatusUnauthorized {
-		t.Errorf("wrong key: %d", code)
-	}
-	good := signSession(key, u.ID, now.Add(time.Hour), now)
-	_, sig, _ := strings.Cut(good, ".")
-	forged := signSession(key, u.ID+1, now.Add(time.Hour), now)
-	forgedPayload, _, _ := strings.Cut(forged, ".")
-	if code := e.probe(with(forgedPayload + "." + sig)); code != http.StatusUnauthorized {
-		t.Errorf("payload swapped under another signature: %d", code)
-	}
-	for _, junk := range []string{"", "x", "a.b", "...", good + "x"} {
-		if code := e.probe(with(junk)); code != http.StatusUnauthorized {
-			t.Errorf("junk %q: %d", junk, code)
-		}
-	}
-	SetBlocked(e.d.Store, "someone", true)
-	if code := e.probe(with(signSession(key, u.ID, now.Add(time.Hour), now))); code != http.StatusForbidden {
-		t.Errorf("blocked session: %d, want 403", code)
-	}
-}
-
-// legacySession signs a cookie value in the format issued before issue times.
-func legacySession(key string, userID int64, expires time.Time) string {
-	payload := fmt.Sprintf("%d.%d", userID, expires.Unix())
-	return base64.RawURLEncoding.EncodeToString([]byte(payload)) + "." +
-		base64.RawURLEncoding.EncodeToString(mac(key, "session", payload))
-}
-
-func signIn(t *testing.T, e *env) *http.Cookie {
-	state, c := startLogin(t, e)
-	rec := callback(e, state, "goodcode", c)
-	s := cookie(rec, sessionCookie)
-	if rec.Code != http.StatusFound || s == nil {
-		t.Fatalf("sign-in: %d %v", rec.Code, s)
-	}
-	return s
-}
-
-func withCookie(c *http.Cookie) func(*http.Request) {
-	return func(r *http.Request) { r.AddCookie(c) }
-}
-
-func TestLogoutRevokesIssuedSessions(t *testing.T) {
-	e := newEnv(t)
-	first := signIn(t, e)
-	if code := e.probe(withCookie(first)); code != http.StatusOK {
-		t.Fatalf("before logout: %d", code)
-	}
-	r := httptest.NewRequest(http.MethodPost, "/auth/logout", nil)
-	r.AddCookie(first)
-	if rec := e.do(r); rec.Code != http.StatusNoContent {
-		t.Fatalf("logout: %d", rec.Code)
-	}
-	if code := e.probe(withCookie(first)); code != http.StatusUnauthorized {
-		t.Errorf("captured cookie after logout: %d, want 401", code)
-	}
-	second := signIn(t, e)
-	if code := e.probe(withCookie(second)); code != http.StatusOK {
-		t.Errorf("sign-in after logout: %d, want 200", code)
-	}
-	if code := e.probe(withCookie(first)); code != http.StatusUnauthorized {
-		t.Errorf("old cookie after new sign-in: %d, want 401", code)
-	}
-}
-
-func TestLegacyCookieSurvivesUntilLogout(t *testing.T) {
-	e := newEnv(t)
-	u, _ := UpsertUser(e.d.Store, 7, "someone")
-	old := &http.Cookie{Name: sessionCookie, Value: legacySession(e.d.Config.SessionKey, u.ID, time.Now().Add(time.Hour))}
-	if code := e.probe(withCookie(old)); code != http.StatusOK {
-		t.Fatalf("legacy cookie: %d, want 200", code)
-	}
-	r := httptest.NewRequest(http.MethodPost, "/auth/logout", nil)
-	r.AddCookie(old)
-	e.do(r)
-	if code := e.probe(withCookie(old)); code != http.StatusUnauthorized {
-		t.Errorf("legacy cookie after logout: %d, want 401", code)
-	}
-}
-
-func TestLogoutWithoutValidSessionRevokesNothing(t *testing.T) {
-	e := newEnv(t)
-	c := signIn(t, e)
-	r := httptest.NewRequest(http.MethodPost, "/auth/logout", nil)
-	r.AddCookie(&http.Cookie{Name: sessionCookie, Value: "forged.value"})
-	e.do(r)
-	if code := e.probe(withCookie(c)); code != http.StatusOK {
-		t.Errorf("session after unauthenticated logout: %d, want 200", code)
-	}
-}
-
-func TestLogoutClearsSessionCookie(t *testing.T) {
-	e := newEnv(t)
-	rec := e.do(httptest.NewRequest(http.MethodPost, "/auth/logout", nil))
-	if c := cookie(rec, sessionCookie); rec.Code != http.StatusNoContent || c == nil || c.MaxAge >= 0 {
-		t.Errorf("logout: %d %+v", rec.Code, c)
+	if code := e.probe(both); code != http.StatusOK {
+		t.Errorf("bearer beside a cookie: %d, want 200", code)
 	}
 }

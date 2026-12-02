@@ -1,5 +1,5 @@
 // Package github speaks the parts of GitHub's OAuth and REST API the gateway
-// needs to learn who a request is: the web flow, the device flow relay, and
+// needs to learn who a request is: the device flow relay, and
 // GET /user. GitHub tokens pass through here and are never stored.
 package github
 
@@ -19,21 +19,19 @@ const deviceGrant = "urn:ietf:params:oauth:grant-type:device_code"
 
 // Client talks to GitHub. BaseURL and APIURL are GITHUB_URL and GITHUB_API_URL.
 type Client struct {
-	BaseURL      string
-	APIURL       string
-	ClientID     string
-	ClientSecret string
-	HTTP         *http.Client
+	BaseURL  string
+	APIURL   string
+	ClientID string
+	HTTP     *http.Client
 }
 
 // New returns a Client with a bounded request timeout.
-func New(baseURL, apiURL, clientID, clientSecret string) *Client {
+func New(baseURL, apiURL, clientID string) *Client {
 	return &Client{
-		BaseURL:      strings.TrimRight(baseURL, "/"),
-		APIURL:       strings.TrimRight(apiURL, "/"),
-		ClientID:     clientID,
-		ClientSecret: clientSecret,
-		HTTP:         &http.Client{Timeout: 15 * time.Second},
+		BaseURL:  strings.TrimRight(baseURL, "/"),
+		APIURL:   strings.TrimRight(apiURL, "/"),
+		ClientID: clientID,
+		HTTP:     &http.Client{Timeout: 15 * time.Second},
 	}
 }
 
@@ -64,26 +62,6 @@ func (e *OAuthError) Error() string {
 		return e.Code + ": " + e.Description
 	}
 	return e.Code
-}
-
-// AuthorizeURL is where the browser goes to sign in; state comes back on the
-// callback. Only the public profile is requested (no scope).
-func (c *Client) AuthorizeURL(state, redirectURI string) string {
-	q := url.Values{}
-	q.Set("client_id", c.ClientID)
-	q.Set("redirect_uri", redirectURI)
-	q.Set("state", state)
-	return c.BaseURL + "/login/oauth/authorize?" + q.Encode()
-}
-
-// ExchangeCode trades a web-flow code for a GitHub access token.
-func (c *Client) ExchangeCode(ctx context.Context, code, redirectURI string) (string, error) {
-	form := url.Values{}
-	form.Set("client_id", c.ClientID)
-	form.Set("client_secret", c.ClientSecret)
-	form.Set("code", code)
-	form.Set("redirect_uri", redirectURI)
-	return c.accessToken(ctx, form)
 }
 
 // StartDevice begins a device flow with the gateway's client id.

@@ -46,36 +46,6 @@ func UserByID(s *store.Store, id int64) (User, error) {
 	return scanUser(s.DB.QueryRow(`SELECT id, github_id, login, blocked_at FROM users WHERE id = ?`, id))
 }
 
-// sessionUser loads a user with the time before which its session cookies are
-// refused (the zero time when none is set).
-func sessionUser(s *store.Store, id int64) (User, time.Time, error) {
-	var u User
-	var blocked, validAfter sql.NullString
-	err := s.DB.QueryRow(`SELECT id, github_id, login, blocked_at, sessions_valid_after FROM users WHERE id = ?`, id).
-		Scan(&u.ID, &u.GitHubID, &u.Login, &blocked, &validAfter)
-	if errors.Is(err, sql.ErrNoRows) {
-		return u, time.Time{}, ErrNoUser
-	}
-	if err != nil {
-		return u, time.Time{}, err
-	}
-	u.Blocked = blocked.Valid
-	var after time.Time
-	if validAfter.Valid {
-		if after, err = time.Parse(time.RFC3339Nano, validAfter.String); err != nil {
-			return u, time.Time{}, fmt.Errorf("sessions_valid_after %q: %w", validAfter.String, err)
-		}
-	}
-	return u, after, nil
-}
-
-// RevokeSessions refuses every session cookie issued to the user before now.
-func RevokeSessions(s *store.Store, id int64) error {
-	_, err := s.DB.Exec(`UPDATE users SET sessions_valid_after = ? WHERE id = ?`,
-		time.Now().UTC().Format(time.RFC3339Nano), id)
-	return err
-}
-
 // UserByLogin loads a user by GitHub login, ignoring case as GitHub does.
 func UserByLogin(s *store.Store, login string) (User, error) {
 	return scanUser(s.DB.QueryRow(`SELECT id, github_id, login, blocked_at FROM users WHERE login = ? COLLATE NOCASE`, login))

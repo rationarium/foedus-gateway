@@ -28,3 +28,28 @@ func TestOpenCreatesTablesAndIsIdempotent(t *testing.T) {
 		s.Close()
 	}
 }
+
+func TestMigration003DropsSessionsValidAfter(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "gateway.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	rows, err := s.DB.Query(`SELECT name FROM pragma_table_info('users')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var cols []string
+	for rows.Next() {
+		var n string
+		rows.Scan(&n)
+		if n == "sessions_valid_after" {
+			t.Fatalf("users still has sessions_valid_after: %v", cols)
+		}
+		cols = append(cols, n)
+	}
+	if len(cols) == 0 {
+		t.Fatal("users has no columns")
+	}
+}

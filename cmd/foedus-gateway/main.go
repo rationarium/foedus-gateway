@@ -1,4 +1,4 @@
-// Command foedus-gateway is the front door of a Foedus node: GitHub sign-in,
+// Command foedus-gateway is the front door of a Foedus node: GitHub device-flow sign-in,
 // the daily preview quota, and the only path to the renderer.
 //
 //	foedus-gateway serve
