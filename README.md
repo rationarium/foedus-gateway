@@ -28,3 +28,7 @@ foedus-gateway users
 ```
 go vet ./... && go test ./...
 ```
+
+## License
+
+GPL-3.0-only, as the WeBWorK renderer it fronts. See [LICENSE](LICENSE).
