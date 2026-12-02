@@ -411,7 +411,7 @@ func TestLanding(t *testing.T) {
 	rec := g.do("GET", "/", "", "X-Test-Anonymous", "1")
 	body := rec.Body.String()
 	if rec.Code != 200 || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") ||
-		!strings.Contains(body, `href="`+PrivacyURL+`"`) || !strings.Contains(body, `href="/auth/login"`) {
+		!strings.Contains(body, `href="`+PrivacyURL+`"`) || !strings.Contains(body, "pg-author plugin") || strings.Contains(body, "/auth/") {
 		t.Fatalf("landing: %d %s", rec.Code, body)
 	}
 	if PrivacyURL != "https://rationarium.org/policies/privacy-policy#foedus-public-renderer" {
@@ -421,11 +421,6 @@ func TestLanding(t *testing.T) {
 		t.Fatalf("landing reached the renderer")
 	}
 
-	g.user.Login = `<script>alert(1)</script>`
-	body = g.do("GET", "/", "").Body.String()
-	if strings.Contains(body, "<script>") || !strings.Contains(body, "&lt;script&gt;") {
-		t.Fatalf("login not escaped: %s", body)
-	}
 }
 
 func TestSweeperDeletesExpiredPreviewsAndOldUsage(t *testing.T) {

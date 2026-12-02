@@ -13,8 +13,6 @@ type Config struct {
 	RendererInternalURL string // RENDERER_INTERNAL_URL
 	ProblemJWTSecret    string // PROBLEM_JWT_SECRET
 	GitHubClientID      string // GITHUB_CLIENT_ID
-	GitHubClientSecret  string // GITHUB_CLIENT_SECRET
-	SessionKey          string // SESSION_KEY
 	DBPath              string // DB_PATH
 	LogDir              string // LOG_DIR
 	GitHubURL           string // GITHUB_URL
@@ -30,8 +28,6 @@ func FromEnv() (Config, error) {
 		RendererInternalURL: env("RENDERER_INTERNAL_URL", "http://renderer:3000"),
 		ProblemJWTSecret:    os.Getenv("PROBLEM_JWT_SECRET"),
 		GitHubClientID:      os.Getenv("GITHUB_CLIENT_ID"),
-		GitHubClientSecret:  os.Getenv("GITHUB_CLIENT_SECRET"),
-		SessionKey:          os.Getenv("SESSION_KEY"),
 		DBPath:              env("DB_PATH", "/var/lib/foedus-gateway/gateway.db"),
 		LogDir:              env("LOG_DIR", "/var/lib/foedus-gateway/logs"),
 		GitHubURL:           env("GITHUB_URL", "https://github.com"),
@@ -40,7 +36,6 @@ func FromEnv() (Config, error) {
 	for name, v := range map[string]string{
 		"PUBLIC_URL":         c.PublicURL,
 		"PROBLEM_JWT_SECRET": c.ProblemJWTSecret,
-		"SESSION_KEY":        c.SessionKey,
 	} {
 		if v == "" {
 			return c, fmt.Errorf("%s is not set", name)

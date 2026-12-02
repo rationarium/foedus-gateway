@@ -90,26 +90,14 @@ var landingTmpl = template.Must(template.New("landing").Parse(`<!doctype html>
 </head>
 <body>
 <h1>Foedus public renderer</h1>
-<p>A WeBWorK problem renderer for authors. Sign in with GitHub, preview a problem from the pg-author plugin or the API, and open it for an hour. Each account may make 10 previews a day (UTC).</p>
-{{if .Login}}
-<p>Signed in as {{.Login}}.</p>
-<form method="post" action="/auth/logout"><button type="submit">Sign out</button></form>
-{{else}}
-<p><a href="/auth/login">Sign in with GitHub</a></p>
-{{end}}
+<p>A WeBWorK problem renderer for authors. Sign in from the pg-author plugin (GitHub device flow), preview a problem, and open it for an hour. Each account may make 10 previews a day (UTC).</p>
 <p><a href="{{.Privacy}}">Privacy statement</a></p>
 </body>
 </html>
 `))
 
 func landing(w http.ResponseWriter, r *http.Request) {
-	data := struct {
-		Login   string
-		Privacy string
-	}{Privacy: PrivacyURL}
-	if u, ok := account.UserFromContext(r.Context()); ok {
-		data.Login = u.Login
-	}
+	data := struct{ Privacy string }{Privacy: PrivacyURL}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
