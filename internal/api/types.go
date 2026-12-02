@@ -21,6 +21,7 @@ const (
 	ErrForbidden           = "forbidden"
 	ErrRateLimited         = "rate_limited"
 	ErrInternal            = "internal"
+	ErrWrongApp            = "wrong_app"
 )
 
 // ErrorResponse is the body of every error.
@@ -59,23 +60,21 @@ type PreviewResponse struct {
 	RemainingToday int       `json:"remaining_today"`
 }
 
-// DeviceStartResponse answers POST /auth/device.
-type DeviceStartResponse struct {
-	DeviceCode      string `json:"device_code"`
-	UserCode        string `json:"user_code"`
-	VerificationURI string `json:"verification_uri"`
-	ExpiresIn       int    `json:"expires_in"`
-	Interval        int    `json:"interval"`
+// GitHubConfigResponse answers GET /auth/github: what a client needs to run
+// GitHub's device flow itself.
+type GitHubConfigResponse struct {
+	ClientID      string `json:"client_id"`
+	DeviceCodeURL string `json:"device_code_url"`
+	TokenURL      string `json:"token_url"`
 }
 
-// DeviceTokenRequest is the body of POST /auth/device/token.
-type DeviceTokenRequest struct {
-	DeviceCode string `json:"device_code"`
+// GitHubTokenRequest is the body of POST /auth/github.
+type GitHubTokenRequest struct {
+	GitHubToken string `json:"github_token"`
 }
 
-// DeviceTokenResponse answers POST /auth/device/token once GitHub has
-// authorized the device.
-type DeviceTokenResponse struct {
+// SignInResponse answers POST /auth/github.
+type SignInResponse struct {
 	Token     string    `json:"token"`
 	ExpiresAt time.Time `json:"expires_at"`
 	Login     string    `json:"login"`
