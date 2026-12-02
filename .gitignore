@@ -1,0 +1,4 @@
+/foedus-gateway
+*.db
+*.db-*
+/logs/
