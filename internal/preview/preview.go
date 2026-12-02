@@ -18,21 +18,22 @@ import (
 
 // Policy constants.
 const (
-	TTL             = time.Hour
-	DailyLimit      = 10
-	DefaultSeed     = 1234
-	MaxBody         = 256 << 10
-	RatePerMinute   = 60
-	UsageRetention  = 14 * 24 * time.Hour
-	SweepInterval   = time.Minute
-	idBytes         = 16
-	idLength        = 26
-	usageDayFormat  = "2006-01-02"
-	rateWindow      = time.Minute
-	defaultOutFmt   = "default"
-	instructorFlag  = 1
-	subjectPrefix   = "github:"
-	problemJWTField = "problemJWT"
+	TTL                = time.Hour
+	DailyLimit         = 10
+	DefaultSeed        = 1234
+	MaxBody            = 256 << 10
+	RatePerMinute      = 60
+	UsageRetention     = 14 * 24 * time.Hour
+	TombstoneRetention = 24 * time.Hour
+	SweepInterval      = time.Minute
+	idBytes            = 16
+	idLength           = 26
+	usageDayFormat     = "2006-01-02"
+	rateWindow         = time.Minute
+	defaultOutFmt      = "default"
+	instructorFlag     = 1
+	subjectPrefix      = "github:"
+	problemJWTField    = "problemJWT"
 )
 
 // Errors Lookup and Create return.
@@ -191,10 +192,17 @@ func (s *Service) Lookup(ctx context.Context, id string) (Preview, error) {
 	return p, nil
 }
 
-// Sweep deletes expired previews and usage rows older than UsageRetention.
+// Sweep clears the source of each preview past its expiry, deletes the rows
+// still past TombstoneRetention beyond it, and deletes usage rows older than
+// UsageRetention. A cleared row stays as a tombstone so its id answers 410.
 func (s *Service) Sweep(ctx context.Context) error {
 	now := s.Now().UTC()
-	if _, err := s.Store.DB.ExecContext(ctx, `DELETE FROM previews WHERE expires_at <= ?`, now.Format(store.TimeFormat)); err != nil {
+	if _, err := s.Store.DB.ExecContext(ctx,
+		`UPDATE previews SET source = '' WHERE expires_at <= ? AND source <> ''`, now.Format(store.TimeFormat)); err != nil {
+		return err
+	}
+	if _, err := s.Store.DB.ExecContext(ctx,
+		`DELETE FROM previews WHERE expires_at <= ?`, now.Add(-TombstoneRetention).Format(store.TimeFormat)); err != nil {
 		return err
 	}
 	if _, err := s.Store.DB.ExecContext(ctx, `DELETE FROM usage WHERE day < ?`, s.day(now.Add(-UsageRetention))); err != nil {

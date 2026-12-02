@@ -444,8 +444,8 @@ func TestSweeperDeletesExpiredPreviewsAndOldUsage(t *testing.T) {
 	}
 	g.advance(30 * time.Minute) // the first is now at its expiry
 	g.svc.Sweep(context.Background())
-	if _, err := g.svc.Lookup(context.Background(), id); err != preview.ErrNotFound {
-		t.Fatalf("expired preview after sweep: %v, want its row gone", err)
+	if _, err := g.svc.Lookup(context.Background(), id); err != preview.ErrExpired {
+		t.Fatalf("expired preview after sweep: %v, want a tombstone (ErrExpired)", err)
 	}
 	if _, err := g.svc.Lookup(context.Background(), later); err != nil {
 		t.Fatalf("live preview after sweep: %v", err)
@@ -454,7 +454,12 @@ func TestSweeperDeletesExpiredPreviewsAndOldUsage(t *testing.T) {
 		t.Fatal("today's usage row removed")
 	}
 
-	g.advance(14*24*time.Hour + 24*time.Hour)
+	g.advance(preview.TombstoneRetention)
+	g.svc.Sweep(context.Background())
+	if _, err := g.svc.Lookup(context.Background(), id); err != preview.ErrNotFound {
+		t.Fatalf("expired preview 24 h on: %v, want its row gone", err)
+	}
+	g.advance(14*24*time.Hour + 24*time.Hour - preview.TombstoneRetention)
 	g.svc.Sweep(context.Background())
 	if count("usage") != 0 || count("previews") != 0 {
 		t.Fatalf("usage %d, previews %d after 15 days, want both empty", count("usage"), count("previews"))
